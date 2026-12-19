@@ -77,3 +77,17 @@ go test -race -count=10 ./internal/kv ./internal/order ./internal/httpx -run 'Te
 ```
 
 For a full current profile, run `HISTORY_CPU=history.cpu scripts/bench-history.sh` and `go tool pprof -top -cum history.cpu`. Use the `HISTORY` JSON record for timings. Go's benchmark ns/op also includes setup and cooldown.
+
+## Authenticated gateway check
+
+A separate 60-second [Locust run](docs/gateway-locust.csv) on `b7626f4b8bdcbafe40acaffe347cc834c3c882cb` exercised the Compose stack with 1,000 products after both smoke suites passed. Twenty shoppers issued 1,168 requests, including 41 history queries and four completed checkouts. Locust recorded zero failures under the existing business-outcome rules. The session counters showed zero throttles, declines and out-of-stock events.
+
+This single randomized integration check ran alongside CPU work on an Ubuntu host. It cannot estimate the speedup through the gateway. The six paired measurements above isolate a much larger order history with a fixed request mix.
+
+To repeat on a fresh local stack, use Python 3.12 and Locust 2.48.0. The measured stack used a dedicated Compose project, a unique image tag and remapped host ports on loopback. The commands below use the repository's default ports.
+
+```bash
+make up && make seed && make smoke
+locust -f loadtest/locustfile.py --host http://localhost:8080 --headless \
+  --users 20 --spawn-rate 5 --run-time 60s --only-summary --csv gateway
+```
