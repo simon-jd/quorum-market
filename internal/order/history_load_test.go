@@ -246,7 +246,7 @@ func percentiles(d []time.Duration) []float64 {
 // The HISTORY line reports application metrics. Go's ns/op includes setup.
 func BenchmarkOrderHistory(b *testing.B) {
 	old := slog.Default()
-	var logOutput io.Writer = io.Discard
+	logOutput := io.Discard
 	if os.Getenv("HISTORY_LOG") != "" {
 		logOutput = os.Stderr
 	}
