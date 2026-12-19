@@ -533,18 +533,24 @@ cart exists but belongs to someone else is itself information worth withholding.
 |---|---|
 | `GET /kv?key=` | Quorum read |
 | `PUT /kv` | `{"key","value","ttlMs"}` → `201 {"key","version"}` |
-| `GET /kv/scan?prefix=&limit=` | Quorum-merged prefix scan |
+| `GET /kv/scan?prefix=&limit=` | Greatest matching live keys, returned in ascending key order after quorum merge |
 | `GET /kv/local?key=` | This node's own copy, no quorum — for observing replication lag |
 | `GET /kv/stats` | Node id, mode, quorums, key count, transaction counters |
 | `POST /db/{begin,end,abort}_transaction` | Simulated transaction lifecycle |
 
-## Measured behaviour
+## Order history under concurrent writes
 
-The architecture, the load profile and the scaling metrics here are calibrated
-against real measurements — but not measurements of *this* code. They come from
-the predecessor implementation of the same design: the same use cases, the same
-frequency assumptions, the same simulated-work distribution, written in Java
-and deployed on AWS as a five-person course project before this rewrite.
+[PERF_REPORT.md](PERF_REPORT.md) measures this Go service with 390,000
+orders per replica, three HTTP nodes and 24 concurrent clients. The replay
+checks every history response and all three copies of each new write.
+Run `scripts/bench-history.sh` for one sample or
+`python3 scripts/compare-history.py > history.jsonl` for the pinned comparison.
+
+## Historical deployment measurements
+
+The deployment figures below come from an earlier Java implementation built
+by a five-person course team on AWS. Its use cases, request mix and simulated
+work distribution informed this Go rewrite.
 
 Autoscaled services ran on ECS Fargate; the database nodes and the fixed
 infrastructure ran on EC2. Locust drove the load through the ALB.
@@ -594,14 +600,11 @@ neither belongs in a public repository.
 
 ## Testing
 
-The current local regression run records **221 passing test events** (203 top-level
-and 18 named subtests), zero failures/skips, and **56.5% statement coverage** with
-Go 1.26.8 and the race detector. The 18-cell localhost HTTP matrix returned 503
-in all nine insufficient-quorum cells. `go vet ./...` and `go build ./...` passed.
-[Local validation record](docs/local-validation.json). These checks are separate
-from the cloud results above and do not repeat that deployment
-or its coordinator-kill experiment.
-
+The [order-history validation](PERF_REPORT.md#verification-and-reproduction)
+passed 227 test events under the race detector and repeated all 18 localhost
+quorum fault cases ten times. The [earlier validation record](docs/local-validation.json)
+covers the original Go 1.26.8 snapshot. Both runs are independent of the
+historical AWS deployment.
 
 ```bash
 make test       # everything, with the race detector
