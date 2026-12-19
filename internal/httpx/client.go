@@ -154,7 +154,9 @@ func (c *Client) do(ctx context.Context, method, url string, body, out any) erro
 
 		if c.breaker != nil {
 			var breakerErr error
-			if countsAsUnavailable(status, err) {
+			// Cancellation can interrupt either the transport or decoding
+			// a 2xx response body. Neither is a successful health probe.
+			if countsAsUnavailable(status, err) || errors.Is(err, context.Canceled) {
 				breakerErr = err
 				if breakerErr == nil {
 					breakerErr = errors.New("dependency returned an error status")

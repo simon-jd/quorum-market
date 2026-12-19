@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -224,4 +225,36 @@ func TestClientIsSafeForConcurrentUse(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestCancelledScansDoNotBlockReplication(t *testing.T) {
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		started <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := testClient(ClientConfig{MaxAttempts: 1})
+	for range 8 {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- c.GetJSON(ctx, srv.URL+"/internal/kv/scan", nil) }()
+		select {
+		case <-started:
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
+			}
+		case err := <-done:
+			cancel()
+			t.Fatalf("scan did not reach peer: %v", err)
+		}
+	}
+	if err := c.PutJSON(t.Context(), srv.URL+"/internal/kv", "replicated value", nil); err != nil {
+		t.Fatalf("healthy peer blocked after cancelled scans: %v", err)
+	}
 }

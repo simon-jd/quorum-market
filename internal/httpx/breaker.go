@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
@@ -116,6 +117,12 @@ func (b *Breaker) Record(err error) {
 	defer b.mu.Unlock()
 
 	b.halfOpenInFlight = false
+
+	// Losing a quorum race cancels a healthy peer's request. Release a
+	// probe slot without advancing either counter. Deadlines still count.
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 
 	if err != nil {
 		b.consecutiveFailures++

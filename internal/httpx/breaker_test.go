@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -132,5 +133,35 @@ func TestOnlyUnavailabilityCountsAgainstTheBreaker(t *testing.T) {
 
 	if !countsAsUnavailable(0, errors.New("connection refused")) {
 		t.Error("a transport failure did not count as unavailable")
+	}
+}
+
+// A quorum cancels outstanding calls after enough successful replies. Those
+// cancellations say nothing about peer health, including during recovery.
+func TestCancelledProbeIsNeutral(t *testing.T) {
+	b := NewBreaker("cancel-test", BreakerConfig{FailureThreshold: 2, OpenFor: time.Minute, HalfOpenSuccesses: 1})
+	b.Record(context.DeadlineExceeded)
+	b.Record(context.Canceled)
+	if b.State() != BreakerClosed {
+		t.Fatal("cancellation counted as failure")
+	}
+	b.Record(context.DeadlineExceeded)
+	if b.State() != BreakerOpen {
+		t.Fatal("cancellation erased the previous timeout")
+	}
+	b.openedAt = time.Now().Add(-time.Hour)
+	if err := b.Allow(); err != nil {
+		t.Fatal(err)
+	}
+	b.Record(context.Canceled)
+	if b.State() != BreakerHalfOpen {
+		t.Fatal("cancelled probe counted toward recovery or failure")
+	}
+	if err := b.Allow(); err != nil {
+		t.Fatal("cancelled probe still owns the probe slot")
+	}
+	b.Record(nil)
+	if b.State() != BreakerClosed {
+		t.Fatal("healthy probe did not close breaker")
 	}
 }
