@@ -117,7 +117,9 @@ func (s *Service) Scan(ctx context.Context, prefix string, limit int) ([]Entry, 
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 
 	if len(out) > limit && limit > 0 {
-		out = out[:limit]
+		// Each node returns the high end of the range. A union of
+		// different replica views must keep that same end.
+		out = out[len(out)-limit:]
 	}
 	return out, nil
 }

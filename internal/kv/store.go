@@ -3,10 +3,12 @@ package kv
 import (
 	"context"
 	"log/slog"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/btree"
 )
 
 // Store is the in-memory, versioned key-value map backing a single node.
@@ -17,12 +19,13 @@ import (
 type Store struct {
 	mu     sync.RWMutex
 	data   map[string]Entry
+	keys   *btree.BTreeG[string] // Same membership as data, protected by mu.
 	nodeID string
 }
 
 // NewStore returns an empty store owned by nodeID.
 func NewStore(nodeID string) *Store {
-	return &Store{data: make(map[string]Entry), nodeID: nodeID}
+	return &Store{data: make(map[string]Entry), keys: btree.NewOrderedG[string](32), nodeID: nodeID}
 }
 
 // Get returns the entry held for key.
@@ -55,6 +58,8 @@ func (s *Store) CoordinatorWrite(key, value string, ttl time.Duration) Entry {
 	// new one and win the next conflict resolution.
 	if prev, ok := s.data[key]; ok {
 		next = prev.Version + 1
+	} else {
+		s.keys.ReplaceOrInsert(key)
 	}
 
 	e := Entry{Key: key, Value: value, Version: next, Origin: s.nodeID}
@@ -72,7 +77,9 @@ func (s *Store) Apply(e Entry) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if prev, ok := s.data[e.Key]; ok && !e.Newer(prev) {
+	if prev, ok := s.data[e.Key]; !ok {
+		s.keys.ReplaceOrInsert(e.Key)
+	} else if !e.Newer(prev) {
 		return false
 	}
 	s.data[e.Key] = e
@@ -95,37 +102,49 @@ func (s *Store) Len() int {
 	return count
 }
 
-// Scan returns up to limit unexpired entries whose key starts with prefix.
-//
-// This walks every key, which is honest about what it is: an in-memory map has
-// no ordered index to range over. It is bounded by limit and intended for
-// collections that are small per prefix — one customer's orders, not the whole
-// catalogue. A store meant to serve this pattern at scale would keep a sorted
-// index instead.
+// Scan returns the greatest limit live keys under prefix, in ascending order.
+// Order IDs start with a timestamp, so bounding the high end keeps the most
+// recent orders. Expired entries don't consume the limit.
 func (s *Store) Scan(prefix string, limit int) []Entry {
 	if limit <= 0 {
 		limit = 1000
 	}
-	now := time.Now()
+	end := prefixEnd(prefix)
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
+	now := time.Now()
 	out := make([]Entry, 0, min(limit, len(s.data)))
-	for key, entry := range s.data {
-		if len(out) >= limit {
-			break
+	visit := func(key string) bool {
+		if key == end && end != "" {
+			return true // DescendLessOrEqual includes the exclusive upper bound.
 		}
-		if !strings.HasPrefix(key, prefix) || entry.Expired(now) {
-			continue
+		if !strings.HasPrefix(key, prefix) {
+			return false
 		}
-		out = append(out, entry)
+		if e := s.data[key]; !e.Expired(now) {
+			out = append(out, e)
+		}
+		return len(out) < limit
 	}
-
-	// Map iteration is randomised, so without this the same scan returns a
-	// different order every time and a client cannot page or diff results.
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if end == "" {
+		s.keys.Descend(visit)
+	} else {
+		s.keys.DescendLessOrEqual(end, visit)
+	}
+	slices.Reverse(out)
 	return out
+}
+
+// prefixEnd is the first key after the entire byte prefix range. Empty and
+// all-0xff prefixes have no finite upper bound, represented by "".
+func prefixEnd(prefix string) string {
+	for i := len(prefix) - 1; i >= 0; i-- {
+		if prefix[i] < 0xff {
+			return prefix[:i] + string([]byte{prefix[i] + 1})
+		}
+	}
+	return ""
 }
 
 // Sweep removes expired entries.
@@ -143,6 +162,7 @@ func (s *Store) Sweep() int {
 	for key, e := range s.data {
 		if e.Expired(now) {
 			delete(s.data, key)
+			s.keys.Delete(key)
 			removed++
 		}
 	}

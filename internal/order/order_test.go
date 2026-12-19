@@ -331,3 +331,21 @@ func TestALatePlacementDoesNotRewindTheStatus(t *testing.T) {
 		t.Errorf("status = %q, want shipped: the late placement rewound it", record.Status)
 	}
 }
+
+func TestBoundedHistoryKeepsNewestOrders(t *testing.T) {
+	svc := testService(t)
+	for _, id := range []string{"ord-2000", "ord-5000", "ord-1000", "ord-4000", "ord-3000"} {
+		if err := svc.HandlePlaced(t.Context(), placedEvent(t, id, "cust-1", 10)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 10 {
+		rows, err := svc.List(t.Context(), "cust-1", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].OrderID != "ord-5000" || rows[1].OrderID != "ord-4000" {
+			t.Fatal("limit must retain the newest two orders, newest first")
+		}
+	}
+}
